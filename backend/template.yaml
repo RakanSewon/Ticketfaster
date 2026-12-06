@@ -1,0 +1,474 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Serverless Concert Ticketing System (AWS SAM - Python 3.13)
+
+Parameters:
+  SesSenderEmail:
+    Type: String
+    Default: ""
+    Description: Verified Amazon SES sender email in ap-southeast-2 (leave blank to skip SES email sending)
+
+Globals:
+  Function:
+    Runtime: python3.13
+    Timeout: 10
+    MemorySize: 256
+    Architectures:
+      - x86_64
+    Environment:
+      Variables:
+        EVENTS_TABLE: !Ref EventsTable
+        TICKET_CATEGORIES_TABLE: !Ref TicketCategoriesTable
+        ORDERS_TABLE: !Ref OrdersTable
+
+Resources:
+  # =========================================================================
+  # Amazon Cognito (User Pool, App Client, Admin Group)
+  # =========================================================================
+  ConcertUserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub "${AWS::StackName}-user-pool"
+      UsernameAttributes:
+        - email
+      AutoVerifiedAttributes:
+        - email
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 8
+          RequireUppercase: true
+          RequireLowercase: true
+          RequireNumbers: true
+          RequireSymbols: false
+      Schema:
+        - Name: email
+          AttributeDataType: String
+          Required: true
+          Mutable: true
+
+  ConcertUserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      ClientName: !Sub "${AWS::StackName}-web-client"
+      UserPoolId: !Ref ConcertUserPool
+      GenerateSecret: false
+      ExplicitAuthFlows:
+        - ALLOW_USER_PASSWORD_AUTH
+        - ALLOW_USER_SRP_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+
+  CognitoAdminGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      GroupName: Admin
+      UserPoolId: !Ref ConcertUserPool
+      Description: Administrators allowed to create and update concert events
+
+  # =========================================================================
+  # API Gateway (HTTP API) with Cognito JWT Authorizer
+  # =========================================================================
+  TicketHttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      Auth:
+        Authorizers:
+          CognitoAuthorizer:
+            IdentitySource: $request.header.Authorization
+            JwtConfiguration:
+              issuer: !Sub "https://cognito-idp.${AWS::Region}.amazonaws.com/${ConcertUserPool}"
+              audience:
+                - !Ref ConcertUserPoolClient
+      CorsConfiguration:
+        AllowOrigins:
+          - "*"
+        AllowMethods:
+          - GET
+          - POST
+          - PUT
+          - OPTIONS
+        AllowHeaders:
+          - Content-Type
+          - Authorization
+          - Idempotency-Key
+
+  # =========================================================================
+  # DynamoDB Tables (On-Demand / PAY_PER_REQUEST)
+  # =========================================================================
+  EventsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: eventId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: eventId
+          KeyType: HASH
+
+  TicketCategoriesTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: eventId
+          AttributeType: S
+        - AttributeName: categoryId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: eventId
+          KeyType: HASH
+        - AttributeName: categoryId
+          KeyType: RANGE
+
+  OrdersTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: orderId
+          AttributeType: S
+        - AttributeName: userId
+          AttributeType: S
+        - AttributeName: createdAt
+          AttributeType: S
+        - AttributeName: status
+          AttributeType: S
+        - AttributeName: expiresAt
+          AttributeType: N
+      KeySchema:
+        - AttributeName: orderId
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: UserOrdersIndex
+          KeySchema:
+            - AttributeName: userId
+              KeyType: HASH
+            - AttributeName: createdAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+        - IndexName: StatusExpiresIndex
+          KeySchema:
+            - AttributeName: status
+              KeyType: HASH
+            - AttributeName: expiresAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+
+  # =========================================================================
+  # Lambda Functions - Fase 1 (Read & Admin Event Management)
+  # =========================================================================
+  EventsHandlerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: events_handler.app.lambda_handler
+      Description: Handle public GET /events and GET /events/{eventId}
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref EventsTable
+        - DynamoDBReadPolicy:
+            TableName: !Ref TicketCategoriesTable
+      Events:
+        GetEvents:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref TicketHttpApi
+            Path: /events
+            Method: GET
+        GetEventDetail:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref TicketHttpApi
+            Path: /events/{eventId}
+            Method: GET
+
+  AdminHandlerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: admin_handler.app.lambda_handler
+      Description: Handle POST /admin/events and PUT /admin/events/{eventId}
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref EventsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref TicketCategoriesTable
+      Events:
+        CreateEvent:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref TicketHttpApi
+            Path: /admin/events
+            Method: POST
+            Auth:
+              Authorizer: CognitoAuthorizer
+        UpdateEvent:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref TicketHttpApi
+            Path: /admin/events/{eventId}
+            Method: PUT
+            Auth:
+              Authorizer: CognitoAuthorizer
+
+  # =========================================================================
+  # Lambda Functions - Fase 2 (Authenticated Orders)
+  # =========================================================================
+  OrdersHandlerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: orders_handler.app.lambda_handler
+      Description: Handle POST /orders (SQS producer), GET /orders/{orderId}, POST /orders/{orderId}/cancel, and GET /users/me/orders
+      Environment:
+        Variables:
+          ORDERS_QUEUE_URL: !Ref OrdersQueue
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref EventsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref TicketCategoriesTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref OrdersTable
+        - SQSSendMessagePolicy:
+            QueueName: !GetAtt OrdersQueue.QueueName
+      Events:
+        CreateOrder:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref TicketHttpApi
+            Path: /orders
+            Method: POST
+            Auth:
+              Authorizer: CognitoAuthorizer
+        GetOrder:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref TicketHttpApi
+            Path: /orders/{orderId}
+            Method: GET
+            Auth:
+              Authorizer: CognitoAuthorizer
+        CancelOrder:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref TicketHttpApi
+            Path: /orders/{orderId}/cancel
+            Method: POST
+            Auth:
+              Authorizer: CognitoAuthorizer
+        GetMyOrders:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref TicketHttpApi
+            Path: /users/me/orders
+            Method: GET
+            Auth:
+              Authorizer: CognitoAuthorizer
+
+  # =========================================================================
+  # Amazon SQS (Orders Queue + Dead-Letter Queue) - Fase 3
+  # =========================================================================
+  OrdersDLQ:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${AWS::StackName}-orders-dlq"
+      MessageRetentionPeriod: 1209600
+
+  OrdersQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${AWS::StackName}-orders-queue"
+      VisibilityTimeout: 60
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt OrdersDLQ.Arn
+        maxReceiveCount: 3
+
+  # =========================================================================
+  # Lambda Functions - Fase 3 (SQS OrderProcessor & Scheduled OrderExpirer)
+  # =========================================================================
+  OrderProcessorFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: order_processor.app.lambda_handler
+      Description: Consume SQS order messages and reserve ticket quota atomically
+      Timeout: 30
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref TicketCategoriesTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref OrdersTable
+      Events:
+        OrdersSQSEvent:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt OrdersQueue.Arn
+            BatchSize: 5
+            FunctionResponseTypes:
+              - ReportBatchItemFailures
+            ScalingConfig:
+              MaximumConcurrency: 10
+
+  OrderExpirerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: order_expirer.app.lambda_handler
+      Description: Release ticket quota for CONFIRMED orders past 15-minute payment timeout
+      Timeout: 30
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref OrdersTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref TicketCategoriesTable
+      Events:
+        ExpireSchedule:
+          Type: Schedule
+          Properties:
+            Schedule: rate(2 minutes)
+            Enabled: true
+
+  # =========================================================================
+  # Lambda Functions - Fase 4 (Simulated Payment & Amazon SES E-Ticket)
+  # =========================================================================
+  PaymentHandlerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: payment_handler.app.lambda_handler
+      Description: Handle POST /orders/{orderId}/pay, generate ticketCode, and send SES e-ticket
+      Timeout: 15
+      Environment:
+        Variables:
+          SES_SENDER_EMAIL: !Ref SesSenderEmail
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref OrdersTable
+        - DynamoDBReadPolicy:
+            TableName: !Ref EventsTable
+        - DynamoDBReadPolicy:
+            TableName: !Ref TicketCategoriesTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - ses:SendEmail
+                - ses:SendRawEmail
+              Resource: "*"
+      Events:
+        PayOrder:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref TicketHttpApi
+            Path: /orders/{orderId}/pay
+            Method: POST
+            Auth:
+              Authorizer: CognitoAuthorizer
+
+  # =========================================================================
+  # Frontend Static Hosting (Private S3 + CloudFront OAC) - Fase 3
+  # =========================================================================
+  FrontendBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  FrontendOAC:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub "${AWS::StackName}-frontend-oac"
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  FrontendDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        DefaultRootObject: index.html
+        PriceClass: PriceClass_200
+        Origins:
+          - Id: S3Origin
+            DomainName: !GetAtt FrontendBucket.RegionalDomainName
+            OriginAccessControlId: !Ref FrontendOAC
+            S3OriginConfig:
+              OriginAccessIdentity: ""
+        DefaultCacheBehavior:
+          TargetOriginId: S3Origin
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods:
+            - GET
+            - HEAD
+            - OPTIONS
+          CachedMethods:
+            - GET
+            - HEAD
+          Compress: true
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6
+        CustomErrorResponses:
+          - ErrorCode: 403
+            ResponseCode: 200
+            ResponsePagePath: /index.html
+          - ErrorCode: 404
+            ResponseCode: 200
+            ResponsePagePath: /index.html
+
+  FrontendBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref FrontendBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowCloudFrontServicePrincipalReadOnly
+            Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource: !Sub "${FrontendBucket.Arn}/*"
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub "arn:aws:cloudfront::${AWS::AccountId}:distribution/${FrontendDistribution}"
+
+Outputs:
+  ApiEndpoint:
+    Description: HTTP API endpoint URL
+    Value: !Sub "https://${TicketHttpApi}.execute-api.${AWS::Region}.amazonaws.com"
+  UserPoolId:
+    Description: Amazon Cognito User Pool ID
+    Value: !Ref ConcertUserPool
+  UserPoolClientId:
+    Description: Amazon Cognito App Client ID
+    Value: !Ref ConcertUserPoolClient
+  OrdersQueueUrl:
+    Description: SQS Orders Queue URL
+    Value: !Ref OrdersQueue
+  OrdersDLQUrl:
+    Description: SQS Orders Dead-Letter Queue URL
+    Value: !Ref OrdersDLQ
+  FrontendBucketName:
+    Description: S3 Bucket for React Vite static build
+    Value: !Ref FrontendBucket
+  CloudFrontDistributionId:
+    Description: CloudFront Distribution ID for cache invalidation
+    Value: !Ref FrontendDistribution
+  CloudFrontUrl:
+    Description: Public HTTPS URL for the frontend app
+    Value: !Sub "https://${FrontendDistribution.DomainName}"
+  EventsTableName:
+    Description: DynamoDB Events table name
+    Value: !Ref EventsTable
+  TicketCategoriesTableName:
+    Description: DynamoDB TicketCategories table name
+    Value: !Ref TicketCategoriesTable
+  OrdersTableName:
+    Description: DynamoDB Orders table name
+    Value: !Ref OrdersTable
