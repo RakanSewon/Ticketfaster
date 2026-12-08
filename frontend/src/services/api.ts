@@ -30,6 +30,8 @@ export interface Order {
   status: "PENDING" | "CONFIRMED" | "FAILED_SOLD_OUT" | "PAID" | "CANCELLED" | "EXPIRED";
   expiresAt?: number;
   ticketCode?: string;
+  paidAt?: string;
+  emailSentAt?: string;
   createdAt: string;
 }
 
@@ -96,6 +98,14 @@ export interface PayOrderResponse {
 
 export function payOrder(idToken: string, orderId: string): Promise<PayOrderResponse> {
   return apiFetch(`/orders/${encodeURIComponent(orderId)}/pay`, { method: "POST" }, idToken);
+}
+
+export function resendTicketEmail(idToken: string, orderId: string): Promise<PayOrderResponse> {
+  return apiFetch(
+    `/orders/${encodeURIComponent(orderId)}/resend-email`,
+    { method: "POST" },
+    idToken
+  );
 }
 
 export function cancelOrder(idToken: string, orderId: string): Promise<{ order: Order }> {

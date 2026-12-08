@@ -339,7 +339,7 @@ Resources:
     Properties:
       CodeUri: src/
       Handler: payment_handler.app.lambda_handler
-      Description: Handle POST /orders/{orderId}/pay, generate ticketCode, and send SES e-ticket
+      Description: Handle POST /orders/{orderId}/pay and POST /orders/{orderId}/resend-email with SES QR e-ticket
       Timeout: 15
       Environment:
         Variables:
@@ -363,6 +363,14 @@ Resources:
           Properties:
             ApiId: !Ref TicketHttpApi
             Path: /orders/{orderId}/pay
+            Method: POST
+            Auth:
+              Authorizer: CognitoAuthorizer
+        ResendTicketEmail:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref TicketHttpApi
+            Path: /orders/{orderId}/resend-email
             Method: POST
             Auth:
               Authorizer: CognitoAuthorizer

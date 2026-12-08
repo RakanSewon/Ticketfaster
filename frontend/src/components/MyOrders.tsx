@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { cancelOrder, fetchMyOrders, Order, payOrder } from "../services/api";
+import { cancelOrder, fetchMyOrders, Order, payOrder, resendTicketEmail } from "../services/api";
 import { AuthSession } from "../services/cognito";
 import { QrCode } from "./QrCode";
 
@@ -54,7 +54,7 @@ export function MyOrders({ session }: MyOrdersProps) {
     try {
       const res = await payOrder(session.idToken, orderId);
       if (res.emailSent) {
-        setNotice(`Pesanan ${orderId} lunas. E-Ticket terkirim ke email via Amazon SES.`);
+        setNotice(`Pesanan ${orderId} lunas. E-Ticket & QR Code terkirim ke email via Amazon SES.`);
       } else if (res.emailWarning) {
         setNotice(`Pesanan ${orderId} lunas. Catatan email: ${res.emailWarning}`);
       } else {
@@ -63,6 +63,27 @@ export function MyOrders({ session }: MyOrdersProps) {
       await loadOrders();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Gagal memproses pembayaran");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleResendEmail(orderId: string) {
+    setBusyId(orderId);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await resendTicketEmail(session.idToken, orderId);
+      if (res.emailSent) {
+        setNotice(`E-Ticket & QR Code untuk ${orderId} berhasil dikirim ulang ke email.`);
+      } else if (res.emailWarning) {
+        setNotice(`Gagal mengirim ulang email untuk ${orderId}: ${res.emailWarning}`);
+      } else {
+        setNotice(`Permintaan kirim ulang email untuk ${orderId} selesai diproses.`);
+      }
+      await loadOrders();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Gagal mengirim ulang e-ticket");
     } finally {
       setBusyId(null);
     }
@@ -164,6 +185,22 @@ export function MyOrders({ session }: MyOrdersProps) {
                     size={150}
                     label={`QR E-Ticket ${order.ticketCode}`}
                   />
+                  {order.emailSentAt && (
+                    <div className="muted" style={{ fontSize: "0.85rem" }}>
+                      E-Ticket terakhir dikirim ke email:{" "}
+                      {new Date(order.emailSentAt).toLocaleString("id-ID")}
+                    </div>
+                  )}
+                  <div className="nav">
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={busyId === order.orderId}
+                      onClick={() => handleResendEmail(order.orderId)}
+                    >
+                      {busyId === order.orderId ? "Mengirim..." : "Kirim Ulang E-Ticket"}
+                    </button>
+                  </div>
                 </div>
               )}
             </article>
