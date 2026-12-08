@@ -1,12 +1,13 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { AdminPanel } from "./components/AdminPanel";
 import { AuthPanel } from "./components/AuthPanel";
 import { EventDetail } from "./components/EventDetail";
 import { MyOrders } from "./components/MyOrders";
 import { APP_CONFIG } from "./config";
 import { ConcertEvent, fetchEvents } from "./services/api";
-import { AuthSession, loadSession, signOut } from "./services/cognito";
+import { AuthSession, isAdminSession, loadSession, signOut } from "./services/cognito";
 
-type View = "events" | "detail" | "orders" | "auth";
+type View = "events" | "detail" | "orders" | "admin" | "auth";
 
 export default function App() {
   const [session, setSession] = useState<AuthSession | null>(() => loadSession());
@@ -16,17 +17,27 @@ export default function App() {
   const [loadingEvents, setLoadingEvents] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
+  const isAdmin = isAdminSession(session);
+
+  const loadEvents = useCallback(async () => {
     if (!APP_CONFIG.apiEndpoint) {
       setLoadingEvents(false);
       return;
     }
-
-    fetchEvents()
-      .then((data) => setEvents(data.events))
-      .catch((err) => setError(err instanceof Error ? err.message : "Gagal memuat daftar konser"))
-      .finally(() => setLoadingEvents(false));
+    try {
+      const data = await fetchEvents();
+      setEvents(data.events);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Gagal memuat daftar konser");
+    } finally {
+      setLoadingEvents(false);
+    }
   }, []);
+
+  useEffect(() => {
+    loadEvents();
+  }, [loadEvents]);
 
   function handleLogout() {
     signOut();
@@ -37,7 +48,7 @@ export default function App() {
   return (
     <div className="container">
       <header className="header">
-        <h1 className="brand">Ticketfaster Serverless</h1>
+        <h1 className="brand">ConcertTix Serverless</h1>
         <nav className="nav" aria-label="Navigasi utama">
           <button type="button" className="btn" onClick={() => setView("events")}>
             Daftar Konser
@@ -47,9 +58,17 @@ export default function App() {
               Tiket Saya
             </button>
           )}
+          {isAdmin && (
+            <button type="button" className="btn btn-primary" onClick={() => setView("admin")}>
+              Panel Admin
+            </button>
+          )}
           {session ? (
             <>
-              <span className="muted">{session.email}</span>
+              <span className="muted">
+                {session.email}
+                {isAdmin ? " (Admin)" : ""}
+              </span>
               <button type="button" className="btn btn-danger" onClick={handleLogout}>
                 Keluar
               </button>
@@ -130,6 +149,10 @@ export default function App() {
       )}
 
       {view === "orders" && session && <MyOrders session={session} />}
+
+      {view === "admin" && session && isAdmin && (
+        <AdminPanel session={session} events={events} onEventsChanged={loadEvents} />
+      )}
     </div>
   );
 }

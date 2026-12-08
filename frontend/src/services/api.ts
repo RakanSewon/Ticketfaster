@@ -105,3 +105,59 @@ export function cancelOrder(idToken: string, orderId: string): Promise<{ order: 
 export function fetchMyOrders(idToken: string): Promise<{ orders: Order[] }> {
   return apiFetch("/users/me/orders", {}, idToken);
 }
+
+export interface AdminCategoryInput {
+  categoryId?: string;
+  name: string;
+  price: number;
+  totalQuota: number;
+}
+
+export interface CreateAdminEventPayload {
+  eventId?: string;
+  title: string;
+  artist: string;
+  venue: string;
+  eventDate: string;
+  saleStartTime: string;
+  status: "UPCOMING" | "ON_SALE" | "ENDED";
+  categories: AdminCategoryInput[];
+}
+
+export interface UpdateAdminEventPayload {
+  title?: string;
+  artist?: string;
+  venue?: string;
+  eventDate?: string;
+  saleStartTime?: string;
+  status?: "UPCOMING" | "ON_SALE" | "ENDED";
+}
+
+export function createAdminEvent(
+  idToken: string,
+  payload: CreateAdminEventPayload
+): Promise<{ event: ConcertEvent; categories: TicketCategory[] }> {
+  return apiFetch(
+    "/admin/events",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+    idToken
+  );
+}
+
+export function updateAdminEvent(
+  idToken: string,
+  eventId: string,
+  payload: UpdateAdminEventPayload
+): Promise<{ event: ConcertEvent }> {
+  return apiFetch(
+    `/admin/events/${encodeURIComponent(eventId)}`,
+    {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    },
+    idToken
+  );
+}

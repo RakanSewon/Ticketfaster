@@ -87,3 +87,32 @@ export function loadSession(): AuthSession | null {
 export function signOut(): void {
   localStorage.removeItem(TOKEN_STORAGE_KEY);
 }
+
+export function getGroupsFromIdToken(idToken: string): string[] {
+  try {
+    const parts = idToken.split(".");
+    if (parts.length < 2) return [];
+    const base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), "=");
+    const payload = JSON.parse(atob(padded)) as Record<string, unknown>;
+    const rawGroups = payload["cognito:groups"];
+    if (Array.isArray(rawGroups)) {
+      return rawGroups.map(String);
+    }
+    if (typeof rawGroups === "string") {
+      return rawGroups
+        .replace(/^\[|\]$/g, "")
+        .split(/[\s,]+/)
+        .map((g) => g.trim())
+        .filter(Boolean);
+    }
+    return [];
+  } catch {
+    return [];
+  }
+}
+
+export function isAdminSession(session: AuthSession | null): boolean {
+  if (!session?.idToken) return false;
+  return getGroupsFromIdToken(session.idToken).includes("Admin");
+}
