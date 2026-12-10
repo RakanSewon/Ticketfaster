@@ -10,6 +10,8 @@ Aplikasi pemesanan tiket konser berbasis *cloud-native* menggunakan arsitektur *
 
 ## Diagram Arsitektur
 
+<img width="982" height="592" alt="aws-diag-padding drawio" src="https://github.com/user-attachments/assets/31b8cc5b-c5e9-40ff-ad65-816682958e5e" />
+
 ---
 
 ## Daftar Layanan AWS yang Digunakan
