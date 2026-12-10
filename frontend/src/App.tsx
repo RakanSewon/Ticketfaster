@@ -48,7 +48,7 @@ export default function App() {
   return (
     <div className="container">
       <header className="header">
-        <h1 className="brand">ConcertTix Serverless</h1>
+        <h1 className="brand">Ticketfaster Serverless</h1>
         <nav className="nav" aria-label="Navigasi utama">
           <button type="button" className="btn" onClick={() => setView("events")}>
             Daftar Konser
