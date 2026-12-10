@@ -166,3 +166,21 @@ aws cognito-idp admin-add-user-to-group \
   ```bash
   npm run dev
   ```
+---
+
+## Cleanup
+
+Kosongkan bucket S3 frontend lalu hapus seluruh stack SAM (`S3`, `CloudFront`, `Cognito`, `API Gateway`, `Lambda`, `SQS`, `DynamoDB`, dan `EventBridge`):
+
+```bash
+FRONTEND_BUCKET=$(aws cloudformation describe-stacks \
+  --stack-name concert-ticketing-app \
+  --region ap-southeast-2 \
+  --query "Stacks[0].Outputs[?OutputKey=='FrontendBucketName'].OutputValue" \
+  --output text)
+
+aws s3 rm "s3://${FRONTEND_BUCKET}" --recursive --region ap-southeast-2
+sam delete --stack-name concert-ticketing-app --region ap-southeast-2 --no-prompts
+```
+
+> **Opsional:** Jika menggunakan Amazon SES, hapus verifikasi email dengan `aws ses delete-identity --identity <email-anda@domain.com> --region ap-southeast-2`.
